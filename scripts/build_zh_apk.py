@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""End-to-end builder for porting Raging Loop PC Simplified Chinese patch to Android APK.
+
+Usage:
+    python -m scripts.build_zh_apk ^
+        --apk path/to/ragingloop_1.1.7.apk ^
+        --zh-pack path/to/ragingloop_Data ^
+        --output build/ragingloop_1.1.7_zh_signed.apk
+
+This repository contains NO game binaries and NO translation-group files.
+Users must legally obtain both the Android APK (v1.1.7) and the PC Chinese
+localization pack by 【黄泉汉化之宴】 before running this tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .dll_extractor import extract_dll_ui_strings
+from .image_porter import port_images
+from .script_merger import merge_scripts
+from .smali_patcher import apply_all_smali_and_res_patches
+from .unity_assets import extract_unity_resources
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _run(cmd: list[str], *, desc: str) -> None:
+    print(f"[RUN] {desc}: {' '.join(cmd)}")
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Command failed (exit {proc.returncode}) during: {desc}")
+
+
+def _resolve_zh_data_dir(zh_pack: Path) -> Path:
+    """Accept either the root translation folder or its `ragingloop_Data` subfolder."""
+    if (zh_pack / "resources.assets").is_file():
+        return zh_pack
+    nested = zh_pack / "ragingloop_Data"
+    if (nested / "resources.assets").is_file():
+        return nested
+    raise FileNotFoundError(
+        f"Could not find `resources.assets` under {zh_pack}. "
+        "Pass either the PC translation pack folder or its `ragingloop_Data` directory."
+    )
+
+
+def _find_android_build_tool(name: str, explicit: Path | None) -> Path:
+    if explicit:
+        if not explicit.is_file():
+            raise FileNotFoundError(f"Specified {name} not found: {explicit}")
+        return explicit
+
+    # 1. PATH lookup (Windows uses .exe / .bat)
+    for cand in (name, f"{name}.exe", f"{name}.bat"):
+        found = shutil.which(cand)
+        if found:
+            return Path(found)
+
+    # 2. Android SDK build-tools lookup
+    sdk_candidates = [
+        os.environ.get("ANDROID_HOME"),
+        os.environ.get("ANDROID_SDK_ROOT"),
+        str(Path.home() / "AppData/Local/Android/Sdk"),
+        str(Path.home() / "Android/Sdk"),
+        str(Path.home() / "Library/Android/sdk"),
+    ]
+    for sdk in sdk_candidates:
+        if not sdk:
+            continue
+        bt_root = Path(sdk) / "build-tools"
+        if not bt_root.is_dir():
+            continue
+        versions = sorted(bt_root.iterdir(), reverse=True)
+        for ver_dir in versions:
+            for cand in (f"{name}.bat", f"{name}.exe", name):
+                p = ver_dir / cand
+                if p.is_file():
+                    return p
+
+    raise FileNotFoundError(
+        f"Could not locate `{name}`. Add Android SDK build-tools to PATH or pass --{name}."
+    )
+
+
+def _find_apktool_cmd(explicit_jar: Path | None) -> list[str]:
+    if explicit_jar:
+        if not explicit_jar.is_file():
+            raise FileNotFoundError(f"apktool.jar not found: {explicit_jar}")
+        return ["java", "-jar", str(explicit_jar)]
+
+    local_jar = REPO_ROOT / "tools" / "apktool.jar"
+    if local_jar.is_file():
+        return ["java", "-jar", str(local_jar)]
+
+    for cand in ("apktool", "apktool.bat"):
+        found = shutil.which(cand)
+        if found:
+            return [found]
+
+    raise FileNotFoundError(
+        "Could not locate apktool. Place `apktool.jar` in `tools/`, install `apktool` on PATH, "
+        "or pass `--apktool-jar`."
+    )
+
+
+def _find_keytool() -> str:
+    for cand in ("keytool", "keytool.exe"):
+        found = shutil.which(cand)
+        if found:
+            return found
+
+    candidates: list[Path] = []
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        candidates.append(Path(java_home) / "bin" / "keytool.exe")
+        candidates.append(Path(java_home) / "bin" / "keytool")
+
+    java_exe = shutil.which("java") or shutil.which("java.exe")
+    if java_exe:
+        real_bin = Path(java_exe).resolve().parent
+        candidates.append(real_bin / "keytool.exe")
+        candidates.append(real_bin / "keytool")
+
+    for base in (Path("C:/Program Files/Java"), Path("C:/Program Files/Eclipse Adoptium")):
+        if base.is_dir():
+            for jdk_dir in sorted(base.iterdir(), reverse=True):
+                candidates.append(jdk_dir / "bin" / "keytool.exe")
+
+    for cand_path in candidates:
+        if cand_path.is_file():
+            return str(cand_path)
+
+    raise FileNotFoundError(
+        "Could not locate `keytool` to generate a local signing key. "
+        "Add JDK `bin/` to PATH, set JAVA_HOME, or pass `--keystore`."
+    )
+
+
+def _ensure_debug_keystore(keystore_path: Path, alias: str, password: str) -> None:
+    if keystore_path.is_file():
+        return
+    keystore_path.parent.mkdir(parents=True, exist_ok=True)
+    keytool = _find_keytool()
+    _run(
+        [
+            keytool,
+            "-genkeypair",
+            "-v",
+            "-keystore",
+            str(keystore_path),
+            "-storepass",
+            password,
+            "-keypass",
+            password,
+            "-alias",
+            alias,
+            "-keyalg",
+            "RSA",
+            "-keysize",
+            "2048",
+            "-validity",
+            "10000",
+            "-dname",
+            "CN=RagingLoopPort, OU=Community, O=RagingLoop, L=Unknown, ST=Unknown, C=CN",
+        ],
+        desc="Generate ephemeral local signing keystore",
+    )
+
+
+def build_apk(args: argparse.Namespace) -> None:
+    apk_path = Path(args.apk).resolve()
+    if not apk_path.is_file():
+        raise FileNotFoundError(f"Input APK not found: {apk_path}")
+
+    zh_data_dir = _resolve_zh_data_dir(Path(args.zh_pack).resolve())
+    resources_assets = zh_data_dir / "resources.assets"
+    assembly_dll = zh_data_dir / "Managed" / "Assembly-CSharp.dll"
+    streaming_zh = zh_data_dir / "StreamingAssets" / "ZH"
+
+    for req_p in (resources_assets, assembly_dll, streaming_zh):
+        if not req_p.exists():
+            raise FileNotFoundError(f"Missing required PC translation pack component: {req_p}")
+
+    work_dir = Path(args.work_dir).resolve()
+    decoded_dir = work_dir / "decoded"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    apktool_cmd = _find_apktool_cmd(Path(args.apktool_jar).resolve() if args.apktool_jar else None)
+
+    # Step 1: Unpack original APK
+    if not args.skip_decode or not decoded_dir.is_dir():
+        _run([*apktool_cmd, "d", "-f", str(apk_path), "-o", str(decoded_dir)], desc="Decode input APK")
+    else:
+        print(f"[SKIP] Reusing existing decoded directory: {decoded_dir}")
+
+    # Step 2: Extract Unity resources.assets (JP/ZH TextAssets + custom Chinese TTF)
+    print(f"[INFO] Parsing Unity resources.assets: {resources_assets}")
+    unity_res = extract_unity_resources(resources_assets)
+    print(
+        f"[OK]   Unity {unity_res.unity_version} | "
+        f"{len(unity_res.text_assets_zh)} TextAssets | "
+        f"TTF font: {len(unity_res.font_ttf):,} bytes"
+    )
+    font_dst = decoded_dir / "assets" / "RagingLoopChinese.ttf"
+    font_dst.write_bytes(unity_res.font_ttf)
+
+    # Step 3: Extract PC-translated UI strings from Assembly-CSharp.dll
+    print(f"[INFO] Extracting UI strings from Assembly-CSharp.dll: {assembly_dll}")
+    dll_ui = extract_dll_ui_strings(assembly_dll)
+    print(
+        f"[OK]   Extracted {len(dll_ui.chart_labels)} chart labels, "
+        f"{len(dll_ui.bad_hints)} bad hints, {len(dll_ui.extra_titles)} extra episodes"
+    )
+
+    # Step 4: Merge scripts onto Android command skeletons
+    print("[INFO] Merging localized scripts onto Android command skeletons...")
+    s_stats = merge_scripts(unity_res, decoded_dir / "assets" / "script")
+    coverage = (
+        100.0 * s_stats.matched_dialogue_blocks / s_stats.total_dialogue_blocks
+        if s_stats.total_dialogue_blocks
+        else 0.0
+    )
+    print(
+        f"[OK]   Tables: {s_stats.table_files_written} | Stories: {s_stats.story_files_written} | "
+        f"Dialogue blocks: {s_stats.matched_dialogue_blocks}/{s_stats.total_dialogue_blocks} "
+        f"({coverage:.2f}% matched)"
+    )
+
+    # Step 5: Port & resize textures from StreamingAssets/ZH
+    print(f"[INFO] Porting localized images from: {streaming_zh}")
+    i_stats = port_images(streaming_zh, decoded_dir / "assets")
+    print(
+        f"[OK]   Images ported: {i_stats.copied_exact} copied verbatim, "
+        f"{i_stats.resized_or_converted} resized/converted to Android dimensions"
+    )
+
+    # Step 6: Apply smali & Android XML patches
+    print("[INFO] Applying smali & Android resource patches...")
+    apply_all_smali_and_res_patches(
+        decoded_dir,
+        dll_ui,
+        include_support_page=not args.no_support_page,
+        support_html_src=REPO_ROOT / "assets" / "support_author.html",
+    )
+    print("[OK]   Smali & strings.xml patches applied.")
+
+    if args.patch_only:
+        print(f"[DONE] Patch-only mode complete. Inspect patched project at: {decoded_dir}")
+        return
+
+    # Step 7: Rebuild, zipalign, and sign APK
+    out_apk = Path(args.output).resolve()
+    out_apk.parent.mkdir(parents=True, exist_ok=True)
+    unsigned_apk = work_dir / "unsigned.apk"
+    aligned_apk = work_dir / "aligned.apk"
+
+    _run([*apktool_cmd, "b", str(decoded_dir), "-o", str(unsigned_apk)], desc="Rebuild APK via apktool")
+
+    zipalign = _find_android_build_tool(
+        "zipalign", Path(args.zipalign).resolve() if args.zipalign else None
+    )
+    apksigner = _find_android_build_tool(
+        "apksigner", Path(args.apksigner).resolve() if args.apksigner else None
+    )
+
+    _run([str(zipalign), "-f", "-p", "4", str(unsigned_apk), str(aligned_apk)], desc="Zipalign APK")
+
+    keystore = Path(args.keystore).resolve() if args.keystore else (work_dir / "local_debug.jks")
+    _ensure_debug_keystore(keystore, args.key_alias, args.keystore_pass)
+
+    _run(
+        [
+            str(apksigner),
+            "sign",
+            "--ks",
+            str(keystore),
+            "--ks-key-alias",
+            args.key_alias,
+            "--ks-pass",
+            f"pass:{args.keystore_pass}",
+            "--key-pass",
+            f"pass:{args.key_pass or args.keystore_pass}",
+            "--out",
+            str(out_apk),
+            str(aligned_apk),
+        ],
+        desc="Sign APK via apksigner",
+    )
+    print(f"\n[SUCCESS] Signed Chinese APK built at: {out_apk}")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Port Raging Loop (kemco.ragingloop 1.1.7) PC Simplified Chinese patch to Android APK."
+    )
+    parser.add_argument("--apk", required=True, help="Path to original Android APK (kemco.ragingloop 1.1.7)")
+    parser.add_argument(
+        "--zh-pack",
+        required=True,
+        help="Path to PC Simplified Chinese patch directory (or its ragingloop_Data subdirectory)",
+    )
+    parser.add_argument(
+        "--output",
+        default="build/ragingloop_1.1.7_zh_signed.apk",
+        help="Output signed APK path (default: build/ragingloop_1.1.7_zh_signed.apk)",
+    )
+    parser.add_argument(
+        "--work-dir",
+        default="work",
+        help="Temporary working directory for decoding & intermediate APKs (default: work)",
+    )
+    parser.add_argument("--apktool-jar", help="Optional path to apktool.jar")
+    parser.add_argument("--zipalign", help="Optional path to Android SDK zipalign")
+    parser.add_argument("--apksigner", help="Optional path to Android SDK apksigner")
+    parser.add_argument("--keystore", help="Optional .jks/.keystore signing file (auto-generated if omitted)")
+    parser.add_argument("--key-alias", default="ragingloop", help="Keystore alias (default: ragingloop)")
+    parser.add_argument("--keystore-pass", default="android", help="Keystore password (default: android)")
+    parser.add_argument("--key-pass", help="Key password (defaults to --keystore-pass)")
+    parser.add_argument(
+        "--no-support-page",
+        action="store_true",
+        help="Skip replacing ConsentActivity with the offline local support_author.html page",
+    )
+    parser.add_argument(
+        "--skip-decode",
+        action="store_true",
+        help="Reuse existing <work-dir>/decoded without re-running apktool decode",
+    )
+    parser.add_argument(
+        "--patch-only",
+        action="store_true",
+        help="Stop after patching <work-dir>/decoded (do not rebuild/sign APK)",
+    )
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    try:
+        build_apk(parse_args())
+        return 0
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
