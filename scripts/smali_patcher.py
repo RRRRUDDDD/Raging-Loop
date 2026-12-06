@@ -751,6 +751,9 @@ def _patch_ui_strings(smali_root: Path, dll_ui: DllUiStrings) -> None:
             ("レイジングループ", "人狼村之谜"),
             ("ん……？", "嗯……？"),
         ],
+        "game/kemco/eula2/EulaActivity2.smali": [
+            ("閉じる", "关闭"),
+        ],
     }
 
     for rel_path, pairs in native_patches.items():
@@ -760,9 +763,22 @@ def _patch_ui_strings(smali_root: Path, dll_ui: DllUiStrings) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 6. Android App Name Localization (`res/values*/strings.xml`)
+# 6. Android App Name & Native Dialog Localization (`res/values*/strings.xml`)
 # ---------------------------------------------------------------------------
 def _patch_android_strings_xml(decoded_dir: Path, app_name: str = "人狼村之谜") -> None:
+    localized_strings: dict[str, str] = {
+        "app_name": app_name,
+        "title_activity_dmlc": app_name,
+        "consent_reset_form_message": "确定要重新设置此前的同意事项吗？",
+        "dialog_text_pp": "最终用户许可协议（EULA）与\\n隐私政策及声明",
+        "dialog_text_reset": "重置同意设置",
+        "err_not_access": "通信失败。请检查网络连接后重试。",
+        "err_not_access_title": "通信错误",
+        "eula2_no": "否",
+        "eula2_yes": "是",
+        "eula_end_button": "关闭",
+        "toast_mes_backkey": "当前无法返回。",
+    }
     targets = [
         decoded_dir / "res/values/strings.xml",
         decoded_dir / "res/values-zh-rCN/strings.xml",
@@ -771,16 +787,25 @@ def _patch_android_strings_xml(decoded_dir: Path, app_name: str = "人狼村之�
         if not path.exists():
             continue
         text = path.read_text(encoding="utf-8")
-        for key in ("app_name", "title_activity_dmlc"):
-            pat = re.compile(rf'(<string name="{key}">)([^<]*)(</string>)')
+        for key, value in localized_strings.items():
+            pat = re.compile(rf'(<string name="{key}">)([^<]*)(</string>)', re.DOTALL)
             if pat.search(text):
-                text = pat.sub(rf"\g<1>{app_name}\g<3>", text)
+                text = pat.sub(lambda m, v=value: f"{m.group(1)}{v}{m.group(3)}", text)
             else:
                 text = text.replace(
                     "</resources>",
-                    f'    <string name="{key}">{app_name}</string>\n</resources>',
+                    f'    <string name="{key}">{value}</string>\n</resources>',
                 )
         path.write_text(text, encoding="utf-8")
+
+    eula_layout = decoded_dir / "res/layout/eula_activity.xml"
+    if eula_layout.is_file():
+        layout_text = eula_layout.read_text(encoding="utf-8")
+        if 'android:text="Close"' in layout_text:
+            eula_layout.write_text(
+                layout_text.replace('android:text="Close"', 'android:text="@string/eula_end_button"'),
+                encoding="utf-8",
+            )
 
 
 # ---------------------------------------------------------------------------

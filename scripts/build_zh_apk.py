@@ -277,7 +277,8 @@ def build_apk(args: argparse.Namespace) -> None:
         i_stats = port_images(streaming_zh, decoded_dir / "assets")
         print(
             f"[OK]   Images ported: {i_stats.copied_exact} copied verbatim, "
-            f"{i_stats.resized_or_converted} resized/converted to Android dimensions"
+            f"{i_stats.resized_or_converted} resized/converted to Android dimensions, "
+            f"{i_stats.synthesized_android_ui} Android-only Settings UI synthesized"
         )
 
         # Step 6: Apply smali & Android XML patches
