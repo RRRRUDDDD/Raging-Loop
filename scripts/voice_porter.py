@@ -326,51 +326,301 @@ def _make_ogg_page(
     return bytes(hdr) + bytes(body)
 
 
-def _parse_vorbis_mode_blockflags(setup_pkt: bytes) -> list[int]:
-    """Parse `vorbis_mode_blockflag[]` backwards from the trailing modes section of a Vorbis setup packet."""
-    last_idx = len(setup_pkt) - 1
-    while last_idx > 0 and setup_pkt[last_idx] == 0:
-        last_idx -= 1
-    total_bits = last_idx * 8 + (setup_pkt[last_idx].bit_length() - 1)
+class _BitReader:
+    """LSB-first Vorbis bitstream reader (Xiph Vorbis I specification section 2)."""
 
-    def read_bits(bit_pos: int, count: int) -> int:
+    __slots__ = ("_data", "pos", "total")
+
+    def __init__(self, data: bytes, byte_offset: int = 0) -> None:
+        self._data = data
+        self.pos = byte_offset * 8
+        self.total = len(data) * 8
+
+    def read(self, count: int) -> int:
+        if count == 0:
+            return 0
+        if self.pos + count > self.total:
+            raise ValueError("Unexpected EOF while parsing Vorbis setup packet")
         val = 0
+        data = self._data
+        base = self.pos
         for i in range(count):
-            bp = bit_pos + i
-            val |= ((setup_pkt[bp >> 3] >> (bp & 7)) & 1) << i
+            bp = base + i
+            val |= ((data[bp >> 3] >> (bp & 7)) & 1) << i
+        self.pos = base + count
         return val
 
-    for mode_count in range(1, 65):
-        start_bit = total_bits - 6 - mode_count * 41
-        if start_bit < 0:
-            break
-        if read_bits(start_bit, 6) + 1 != mode_count:
-            continue
-        ok = True
-        flags: list[int] = []
-        p = start_bit + 6
-        for _ in range(mode_count):
-            bf = read_bits(p, 1)
-            p += 1
-            wt = read_bits(p, 16)
-            p += 16
-            tt = read_bits(p, 16)
-            p += 16
-            p += 8  # mapping
-            if wt != 0 or tt != 0:
-                ok = False
-                break
-            flags.append(bf)
-        if ok:
-            return flags
+    def skip(self, count: int) -> None:
+        if self.pos + count > self.total:
+            raise ValueError("Unexpected EOF while skipping Vorbis setup packet bits")
+        self.pos += count
 
-    raise ValueError("Could not parse Vorbis mode blockflags from setup packet")
+
+def _ilog(x: int) -> int:
+    return x.bit_length() if x > 0 else 0
+
+
+def _lookup1_values(entries: int, dims: int) -> int:
+    if entries <= 0 or dims <= 0:
+        return 0
+    r = int(round(entries ** (1.0 / dims)))
+    while (r + 1) ** dims <= entries:
+        r += 1
+    while r > 0 and r**dims > entries:
+        r -= 1
+    return r
+
+
+def _parse_vorbis_mode_blockflags(setup_pkt: bytes, channels: int = 1) -> list[int]:
+    """Parse `vorbis_mode_blockflag[]` from a Vorbis I setup header packet (spec section 4.2.4)."""
+    if len(setup_pkt) < 8 or setup_pkt[0] != 5 or setup_pkt[1:7] != b"vorbis":
+        raise ValueError("Invalid Vorbis setup header packet signature")
+
+    br = _BitReader(setup_pkt, byte_offset=7)
+
+    # 1. Codebooks
+    cb_count = br.read(8) + 1
+    for _ in range(cb_count):
+        if br.read(24) != 0x564342:  # "BCV"
+            raise ValueError("Invalid Vorbis codebook sync pattern")
+        dims = br.read(16)
+        entries = br.read(24)
+        ordered = br.read(1)
+        if not ordered:
+            sparse = br.read(1)
+            for _ in range(entries):
+                if sparse:
+                    if br.read(1):
+                        br.skip(5)
+                else:
+                    br.skip(5)
+        else:
+            cur_len = br.read(5) + 1
+            cur = 0
+            while cur < entries:
+                if cur_len > 33:
+                    raise ValueError("Invalid ordered codebook length in Vorbis setup packet")
+                cur += br.read(_ilog(entries - cur))
+                cur_len += 1
+        lookup_type = br.read(4)
+        if lookup_type in (1, 2):
+            br.skip(32 + 32)  # min_value, delta_value
+            val_bits = br.read(4) + 1
+            br.skip(1)  # sequence_p
+            lvals = _lookup1_values(entries, dims) if lookup_type == 1 else (entries * dims)
+            br.skip(lvals * val_bits)
+        elif lookup_type != 0:
+            raise ValueError(f"Invalid Vorbis codebook lookup_type={lookup_type}")
+
+    # 2. Time domain transforms (placeholder zeros in Vorbis I)
+    time_count = br.read(6) + 1
+    for _ in range(time_count):
+        if br.read(16) != 0:
+            raise ValueError("Non-zero Vorbis time domain transform")
+
+    # 3. Floors
+    floor_count = br.read(6) + 1
+    for _ in range(floor_count):
+        ftype = br.read(16)
+        if ftype == 0:
+            br.skip(8 + 16 + 16 + 6 + 8)
+            num_books = br.read(4) + 1
+            br.skip(num_books * 8)
+        elif ftype == 1:
+            partitions = br.read(5)
+            p_classes = [br.read(4) for _ in range(partitions)]
+            max_class = max(p_classes, default=-1)
+            c_dims: list[int] = []
+            for _ in range(max_class + 1):
+                c_dims.append(br.read(3) + 1)
+                sub = br.read(2)
+                if sub:
+                    br.skip(8)
+                br.skip((1 << sub) * 8)
+            br.skip(2)  # floor1_multiplier
+            rbits = br.read(4)
+            x_count = sum(c_dims[c] for c in p_classes)
+            br.skip(x_count * rbits)
+        else:
+            raise ValueError(f"Unsupported Vorbis floor type={ftype}")
+
+    # 4. Residues
+    res_count = br.read(6) + 1
+    for _ in range(res_count):
+        rtype = br.read(16)
+        if rtype not in (0, 1, 2):
+            raise ValueError(f"Unsupported Vorbis residue type={rtype}")
+        br.skip(24 + 24 + 24)
+        classifications = br.read(6) + 1
+        br.skip(8)  # classbook
+        cascades: list[int] = []
+        for _ in range(classifications):
+            low = br.read(3)
+            high = br.read(5) if br.read(1) else 0
+            cascades.append((high << 3) | low)
+        for casc in cascades:
+            br.skip(casc.bit_count() * 8)
+
+    # 5. Mappings
+    map_count = br.read(6) + 1
+    for _ in range(map_count):
+        if br.read(16) != 0:
+            raise ValueError("Unsupported Vorbis mapping type")
+        submaps = (br.read(4) + 1) if br.read(1) else 1
+        if br.read(1):  # polar channel coupling
+            coupling_steps = br.read(8) + 1
+            ch_bits = _ilog(channels - 1)
+            br.skip(coupling_steps * 2 * ch_bits)
+        if br.read(2) != 0:
+            raise ValueError("Non-zero Vorbis mapping reserved bits")
+        if submaps > 1:
+            br.skip(channels * 4)
+        br.skip(submaps * (8 + 8 + 8))
+
+    # 6. Modes
+    mode_count = br.read(6) + 1
+    flags: list[int] = []
+    for _ in range(mode_count):
+        bf = br.read(1)
+        wt = br.read(16)
+        tt = br.read(16)
+        mp = br.read(8)
+        if wt != 0 or tt != 0 or mp >= map_count:
+            raise ValueError(f"Invalid Vorbis mode entry (wt={wt}, tt={tt}, map={mp})")
+        flags.append(bf)
+
+    if br.read(1) != 1:
+        raise ValueError("Missing Vorbis setup packet framing bit")
+    rem_bits = br.total - br.pos
+    if rem_bits >= 8 or (rem_bits > 0 and br.read(rem_bits) != 0):
+        raise ValueError(f"Unexpected trailing bits in Vorbis setup packet (rem={rem_bits})")
+    return flags
+
+
+def _mux_vorbis_ogg_pages(
+    id_pkt: bytes,
+    comment_pkt: bytes,
+    setup_pkt: bytes,
+    audio_pkts: list[bytes],
+    mode_flags: list[int],
+    bs0: int,
+    bs1: int,
+    num_pcm_samples: int,
+    serial: int = 1,
+) -> bytes:
+    """Mux Vorbis header & audio packets into standard CRC-verified Ogg pages."""
+    mode_bits = (len(mode_flags) - 1).bit_length()
+    mode_mask = (1 << mode_bits) - 1
+
+    out = bytearray()
+    seq = 0
+    out.extend(_make_ogg_page([id_pkt], 0x02, 0, serial, seq))
+    seq += 1
+    out.extend(_make_ogg_page([comment_pkt, setup_pkt], 0x00, 0, serial, seq))
+    seq += 1
+
+    gpos = 0
+    prev_bs = 0
+    prev_gpos = 0
+    last_flushed_gpos = 0
+    page_pkts: list[bytes] = []
+    page_bytes = 0
+    page_segs = 0
+    last_idx = len(audio_pkts) - 1
+
+    for idx, pkt in enumerate(audio_pkts):
+        mode_num = (pkt[0] >> 1) & mode_mask
+        bs = bs1 if mode_flags[mode_num] else bs0
+        if prev_bs:
+            gpos += (prev_bs + bs) // 4
+        prev_bs = bs
+
+        pkt_segs = (len(pkt) // 255) + 1
+        if page_pkts and (
+            page_segs + pkt_segs > 255 or (page_bytes + len(pkt) > 4096 and idx < last_idx)
+        ):
+            out.extend(_make_ogg_page(page_pkts, 0x00, prev_gpos, serial, seq))
+            seq += 1
+            last_flushed_gpos = prev_gpos
+            page_pkts = []
+            page_bytes = 0
+            page_segs = 0
+
+        page_pkts.append(pkt)
+        page_bytes += len(pkt)
+        page_segs += pkt_segs
+        prev_gpos = gpos
+
+        if idx == last_idx:
+            final_gpos = (
+                num_pcm_samples if (last_flushed_gpos <= num_pcm_samples <= gpos) else gpos
+            )
+            out.extend(_make_ogg_page(page_pkts, 0x04, final_gpos, serial, seq))
+            seq += 1
+
+    return bytes(out)
+
+
+def repair_ogg_stream(
+    ogg_bytes: bytes,
+    mode_cache: dict[tuple[bytes, int], list[int]] | None = None,
+) -> tuple[bytes, bool]:
+    """Losslessly remux an Ogg Vorbis stream to recalculate accurate per-page granule positions."""
+    i = 0
+    total = len(ogg_bytes)
+    pkts: list[bytes] = []
+    cur = bytearray()
+    last_gpos = 0
+    serial = 1
+    while i < total:
+        if ogg_bytes[i : i + 4] != b"OggS":
+            raise ValueError(f"Invalid Ogg page magic at offset {i}")
+        _ver, _htype, gpos, serial, _seq, _crc, nseg = struct.unpack_from("<BBqIIIB", ogg_bytes, i + 4)
+        last_gpos = gpos
+        segs = ogg_bytes[i + 27 : i + 27 + nseg]
+        off = i + 27 + nseg
+        for seg in segs:
+            cur.extend(ogg_bytes[off : off + seg])
+            off += seg
+            if seg < 255:
+                pkts.append(bytes(cur))
+                cur = bytearray()
+        i = off
+
+    if len(pkts) < 4:
+        raise ValueError("Ogg Vorbis stream has fewer than 4 packets")
+
+    id_pkt, comment_pkt, setup_pkt = pkts[0], pkts[1], pkts[2]
+    channels = id_pkt[11]
+    bs_byte = id_pkt[28]
+    bs0 = 1 << (bs_byte & 0xF)
+    bs1 = 1 << ((bs_byte >> 4) & 0xF)
+
+    cache_key = (setup_pkt, channels)
+    mode_flags = mode_cache.get(cache_key) if mode_cache is not None else None
+    if mode_flags is None:
+        mode_flags = _parse_vorbis_mode_blockflags(setup_pkt, channels)
+        if mode_cache is not None:
+            mode_cache[cache_key] = mode_flags
+
+    rebuilt = _mux_vorbis_ogg_pages(
+        id_pkt,
+        comment_pkt,
+        setup_pkt,
+        pkts[3:],
+        mode_flags,
+        bs0,
+        bs1,
+        last_gpos,
+        serial=serial,
+    )
+    return rebuilt, rebuilt != ogg_bytes
 
 
 def fsb5_to_ogg(
     fsb_bytes: bytes,
     setup_headers: dict[int, bytes],
-    mode_cache: dict[int, list[int]],
+    mode_cache: dict[tuple[int, int], list[int]],
 ) -> bytes:
     """Losslessly repack a single-sample FSB5 Vorbis blob into a standard `.ogg` stream."""
     if len(fsb_bytes) < 68 or fsb_bytes[:4] != b"FSB5":
@@ -409,11 +659,11 @@ def fsb5_to_ogg(
         raise ValueError(f"Missing Vorbis setup header for crc32={vcrc}")
 
     setup_pkt = setup_headers[vcrc]
-    mode_flags = mode_cache.get(vcrc)
+    cache_key = (vcrc, channels)
+    mode_flags = mode_cache.get(cache_key)
     if mode_flags is None:
-        mode_flags = _parse_vorbis_mode_blockflags(setup_pkt)
-        mode_cache[vcrc] = mode_flags
-    mode_bits = (len(mode_flags) - 1).bit_length()
+        mode_flags = _parse_vorbis_mode_blockflags(setup_pkt, channels)
+        mode_cache[cache_key] = mode_flags
     bs0, bs1 = 256, 2048
 
     id_pkt = struct.pack(
@@ -446,48 +696,17 @@ def fsb5_to_ogg(
     if not audio_pkts:
         raise ValueError("No Vorbis audio packets found in FSB5 sample")
 
-    out = bytearray()
-    serial = 1
-    seq = 0
-    out.extend(_make_ogg_page([id_pkt], 0x02, 0, serial, seq))
-    seq += 1
-    out.extend(_make_ogg_page([comment_pkt, setup_pkt], 0x00, 0, serial, seq))
-    seq += 1
-
-    gpos = 0
-    prev_bs = 0
-    prev_gpos = 0
-    page_pkts: list[bytes] = []
-    page_bytes = 0
-    page_segs = 0
-    last_idx = len(audio_pkts) - 1
-
-    for idx, pkt in enumerate(audio_pkts):
-        mode_num = (pkt[0] >> 1) & ((1 << mode_bits) - 1)
-        bs = bs1 if mode_flags[mode_num] else bs0
-        if prev_bs:
-            gpos += (prev_bs + bs) // 4
-        prev_bs = bs
-
-        pkt_segs = (len(pkt) // 255) + 1
-        if page_pkts and (page_segs + pkt_segs > 255 or page_bytes + len(pkt) > 4096):
-            out.extend(_make_ogg_page(page_pkts, 0x00, prev_gpos, serial, seq))
-            seq += 1
-            page_pkts = []
-            page_bytes = 0
-            page_segs = 0
-
-        page_pkts.append(pkt)
-        page_bytes += len(pkt)
-        page_segs += pkt_segs
-        prev_gpos = gpos
-
-        if idx == last_idx:
-            final_gpos = num_pcm_samples if (0 < num_pcm_samples <= gpos) else gpos
-            out.extend(_make_ogg_page(page_pkts, 0x04, final_gpos, serial, seq))
-            seq += 1
-
-    return bytes(out)
+    return _mux_vorbis_ogg_pages(
+        id_pkt,
+        comment_pkt,
+        setup_pkt,
+        audio_pkts,
+        mode_flags,
+        bs0,
+        bs1,
+        num_pcm_samples,
+        serial=1,
+    )
 
 
 def collect_script_voice_names(script_dir: Path) -> set[str]:
@@ -658,7 +877,7 @@ def extract_pc_voices(
                 needed_crcs.add(vcrc)
 
     setup_headers = load_fmod_vorbis_headers_from_dll(unity_dll, needed_crcs)
-    mode_cache: dict[int, list[int]] = {}
+    mode_cache: dict[tuple[int, int], list[int]] = {}
 
     # Pass 2: lossless FSB5 -> Ogg Vorbis reconstruction
     total_written = 0
