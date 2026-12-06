@@ -26,6 +26,7 @@ work_*/
 out/
 output/
 datapack/
+pc_voice_cache/
 _recon/
 _verify*/
 jadx_src/
@@ -44,6 +45,7 @@ ragingloop_Data/
 StreamingAssets/
 *.assets
 *.assets.resS
+*.resource
 Assembly-CSharp.dll
 RagingLoopChinese.ttf
 *.ttf

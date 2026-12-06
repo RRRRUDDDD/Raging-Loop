@@ -33,6 +33,7 @@ DEFAULT_REMOTE_DATAPACK_DIR = "/sdcard/Android/data/kemco.ragingloop/files"
 class DataPackStats:
     sound_files: int
     voice_files: int
+    extra_voice_files: int
     video_files: int
     case_renamed_sounds: int
     total_bytes: int
@@ -193,8 +194,13 @@ def inject_audio_assets_into_apk(
     apk_path: Path,
     datapack_dir: Path,
     script_dir: Path,
+    *,
+    extra_voice_dir: Path | None = None,
 ) -> DataPackStats:
     """Append `sound/*.ogg` and `voice/*.ogg` into an unsigned APK as uncompressed `ZIP_STORED` assets.
+
+    When `extra_voice_dir` is provided (e.g. extracted PC full-voice `.ogg` cache), any voice
+    clip not already present in `datapack/voice/` is also appended to `assets/voice/`.
 
     Must be run BEFORE `zipalign` and `apksigner` so all uncompressed asset entries are
     4-byte aligned and covered by APK v1/v2/v3 signatures.
@@ -202,7 +208,14 @@ def inject_audio_assets_into_apk(
     sounds, voices, videos = validate_datapack_dir(datapack_dir)
     sound_case_map = build_sound_case_map(script_dir)
 
+    extra_voices: list[Path] = []
+    if extra_voice_dir and extra_voice_dir.is_dir():
+        extra_voices = sorted(
+            p for p in extra_voice_dir.iterdir() if p.is_file() and p.suffix.lower() == ".ogg"
+        )
+
     renamed = 0
+    extra_added = 0
     total_bytes = sum(v.stat().st_size for v in videos)
 
     with zipfile.ZipFile(apk_path, mode="a", compression=zipfile.ZIP_STORED) as zf:
@@ -225,9 +238,18 @@ def inject_audio_assets_into_apk(
                 existing.add(arcname)
             total_bytes += src.stat().st_size
 
+        for src in extra_voices:
+            arcname = f"assets/voice/{src.name}"
+            if arcname not in existing:
+                zf.write(src, arcname=arcname, compress_type=zipfile.ZIP_STORED)
+                existing.add(arcname)
+                extra_added += 1
+                total_bytes += src.stat().st_size
+
     return DataPackStats(
         sound_files=len(sounds),
-        voice_files=len(voices),
+        voice_files=len(voices) + extra_added,
+        extra_voice_files=extra_added,
         video_files=len(videos),
         case_renamed_sounds=renamed,
         total_bytes=total_bytes,

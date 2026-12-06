@@ -77,3 +77,18 @@ PC 汉化包的 `resources.assets` 为 Unity `2018.3.10f1` 生成的 `Serialized
    - 修改 `ViewController$4.smali`：按小写去后缀名查找 `res/raw` 资源 ID，命中时调用 `VideoView.setVideoURI("android.resource://<pkg>/<resId>")` 直接播放，未命中时回退至原外部路径。
 3. **跳过联网校验**：
    - 修改 `DownloadActivity.checkFiles()` 直接返回 `true`，启动即无缝进入 `NovelGameActivity`。
+
+---
+
+## 7. PC 全语音无损移植方案（`scripts/voice_porter.py`）
+
+安卓原生引擎（`MainModel`、`SoundResource`、`BackLogModel`）本身完全支持通过 `#MesSta(语音名, 角色ID)` 播放 `voice/<语音名>.ogg` 并在对话日志中重播，只是安卓原版仅收录了 7,706 句语音（教学、Bad End、暴露模式无配音，主线与番外亦大量留空）。启用 `--pc-game` 后：
+
+1. **纯 Python 无损 FSB5 → Ogg Vorbis 重封装（零转码、零外部库）**：
+   - 解析 PC 版 `ragingloop_Data/resources.assets` 中全部 `AudioClip`（`class_id == 83`，共 21,575 条），定位其在 `resources.resource` 中的 FSB5 Vorbis 字节偏移与长度。
+   - 直接解析 PC 版 `UnityPlayer.dll`（PE32/PE32+）内嵌的 FMOD 预置 Vorbis 码本头查表（支持独立表项与基址+补丁差分表项），按 `VORBISDATA` 中的 `crc32` 精确还原 Setup Header（覆盖全部 24 类码本，100% CRC32 校验一致）。
+   - 从 Setup Header 尾部反向解析 `vorbis_mode_blockflag[]`，无需 `libvorbis` / `libogg` / `ffmpeg` 即可直接将原始 FSB5 Vorbis 音频包重新封装为带标准 Ogg CRC32、精确 `granulepos` 与样本裁剪尾页的标准 `.ogg` 文件（仅增量提取安卓缺失的 13,510 条语音，约 455 MB）。
+2. **剧本 `#MesSta` 语音指令对齐合并**：
+   - 在 `script_merger.py`（全量构建）或 `voice_porter.py`（`--from-decoded` 复用模式）中，沿用同 `#L` 章节窗口顺序精确/模糊对齐逻辑，保留安卓已有语音并将留空的 `#MesSta()` 补全为 PC 的 `#MesSta(语音名, 角色ID)`，使全作有语音台词由 7,706 句提升至 **21,391 句**（+13,685 句）。
+3. **角色音量滑块全覆盖（`OptionModel.smali`）**：
+   - PC 剧本新增使用了角色 ID `0`（？？/ヒグマ）及 `20–26`（驻在、日口庄治、女将、仲居等）。补丁将 `ALL_CHARA` 扩展为覆盖全部 `0–26` 及安卓历史 ID，将原错误归入 `VOICE_CH9`（芹泽千枝实）的 ID `20` 移出，并将 `0, 20, 23–26` 归入 `VOICE_CH18`（“其他角色”滑块，保持首位 ID `18` 不变以兼容既有存档），确保总音量预设与单角色滑块均可正常控制所有新增语音。

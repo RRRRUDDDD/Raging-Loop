@@ -30,8 +30,18 @@ from .datapack_embedder import (
 from .dll_extractor import extract_dll_ui_strings
 from .image_porter import port_images
 from .script_merger import merge_scripts
-from .smali_patcher import apply_all_smali_and_res_patches
+from .smali_patcher import (
+    _patch_embedded_datapack,
+    _patch_option_voice_sliders,
+    apply_all_smali_and_res_patches,
+)
 from .unity_assets import extract_unity_resources
+from .voice_porter import (
+    collect_script_voice_names,
+    extract_pc_voices,
+    port_pc_voices_into_decoded_scripts,
+    resolve_pc_game_paths,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -197,6 +207,24 @@ def build_apk(args: argparse.Namespace) -> None:
         datapack_dir = Path(args.data_pack).resolve()
         validate_datapack_dir(datapack_dir)
 
+    # Optional PC full-voice porting source
+    pc_game_dir: Path | None = Path(args.pc_game).resolve() if args.pc_game else None
+    pc_voice_cache: Path | None = None
+    if pc_game_dir is not None:
+        resolve_pc_game_paths(pc_game_dir)  # fail fast if UnityPlayer.dll or resources.resource missing
+        pc_voice_cache = (
+            Path(args.pc_voice_cache).resolve()
+            if args.pc_voice_cache
+            else (work_dir / "pc_voice_ogg")
+        )
+        if datapack_dir is None:
+            print(
+                "[WARN] `--pc-game` was specified without `--data-pack` or `--pull-adb`: "
+                "scripts & volume sliders will be patched and PC voices extracted to cache, "
+                "but online-download mode only fetches stock Android voices from KEMCO's server. "
+                "Pass `--data-pack` to embed all PC voices directly inside an offline APK."
+            )
+
     apktool_cmd = _find_apktool_cmd(Path(args.apktool_jar).resolve() if args.apktool_jar else None)
 
     if args.from_decoded:
@@ -208,9 +236,26 @@ def build_apk(args: argparse.Namespace) -> None:
                 shutil.rmtree(decoded_dir)
             print(f"[INFO] Copying pre-patched decoded tree: {src_decoded} -> {decoded_dir}")
             shutil.copytree(src_decoded, decoded_dir)
+        if pc_game_dir is not None:
+            zh_assets = (
+                _resolve_zh_data_dir(Path(args.zh_pack).resolve()) / "resources.assets"
+                if args.zh_pack
+                else resolve_pc_game_paths(pc_game_dir)[0]
+            )
+            print(f"[INFO] Loading PC ZH scripts from {zh_assets} for full-voice alignment...")
+            pc_unity_res = extract_unity_resources(zh_assets)
+            v_stats = port_pc_voices_into_decoded_scripts(
+                pc_unity_res, decoded_dir / "assets" / "script"
+            )
+            print(
+                f"[OK]   Ported PC voice triggers across {v_stats.files_processed} scripts: "
+                f"{v_stats.original_voiced_blocks} original + {v_stats.ported_new_voices} ported "
+                f"= {v_stats.final_voiced_blocks} voiced lines"
+            )
+            print("[INFO] Patching OptionModel.smali character voice sliders (IDs 0 & 20-26)...")
+            _patch_option_voice_sliders(decoded_dir / "smali")
+            print("[OK]   OptionModel voice sliders updated.")
         if datapack_dir is not None:
-            from .smali_patcher import _patch_embedded_datapack
-
             print("[INFO] Applying embedded data pack smali patches...")
             _patch_embedded_datapack(decoded_dir / "smali")
             print(f"[INFO] Staging offline videos (res/raw/*.mp4) from: {datapack_dir}")
@@ -260,16 +305,25 @@ def build_apk(args: argparse.Namespace) -> None:
 
         # Step 4: Merge scripts onto Android command skeletons
         print("[INFO] Merging localized scripts onto Android command skeletons...")
-        s_stats = merge_scripts(unity_res, decoded_dir / "assets" / "script")
+        s_stats = merge_scripts(
+            unity_res,
+            decoded_dir / "assets" / "script",
+            port_pc_voices=pc_game_dir is not None,
+        )
         coverage = (
             100.0 * s_stats.matched_dialogue_blocks / s_stats.total_dialogue_blocks
             if s_stats.total_dialogue_blocks
             else 0.0
         )
+        voice_summary = (
+            f" | Voices: {s_stats.original_voiced_blocks} + {s_stats.ported_voice_blocks} ported = {s_stats.final_voiced_blocks}"
+            if pc_game_dir is not None
+            else ""
+        )
         print(
             f"[OK]   Tables: {s_stats.table_files_written} | Stories: {s_stats.story_files_written} | "
             f"Dialogue blocks: {s_stats.matched_dialogue_blocks}/{s_stats.total_dialogue_blocks} "
-            f"({coverage:.2f}% matched)"
+            f"({coverage:.2f}% matched){voice_summary}"
         )
 
         # Step 5: Port & resize textures from StreamingAssets/ZH
@@ -289,6 +343,7 @@ def build_apk(args: argparse.Namespace) -> None:
             include_support_page=not args.no_support_page,
             support_html_src=REPO_ROOT / "assets" / "support_author.html",
             embed_datapack=datapack_dir is not None,
+            port_pc_voices=pc_game_dir is not None,
         )
         print("[OK]   Smali & strings.xml patches applied.")
 
@@ -296,6 +351,25 @@ def build_apk(args: argparse.Namespace) -> None:
             print(f"[INFO] Staging offline videos (res/raw/*.mp4) from: {datapack_dir}")
             vid_count = stage_raw_videos_and_apktool_yml(datapack_dir, decoded_dir)
             print(f"[OK]   Staged {vid_count} uncompressed video(s) into res/raw/ and updated apktool.yml.")
+
+    # Step 6b: Losslessly extract missing PC voices to cache directory
+    if pc_game_dir is not None and pc_voice_cache is not None:
+        needed_voices = collect_script_voice_names(decoded_dir / "assets" / "script")
+        print(
+            f"[INFO] Extracting missing PC full-voice clips ({len(needed_voices)} unique in scripts) "
+            f"from {pc_game_dir} -> {pc_voice_cache}"
+        )
+        ex_stats = extract_pc_voices(
+            pc_game_dir,
+            pc_voice_cache,
+            needed_names=needed_voices,
+            existing_voice_dir=(datapack_dir / "voice") if datapack_dir else None,
+        )
+        print(
+            f"[OK]   PC voice extraction: {ex_stats.extracted_new} newly extracted "
+            f"({ex_stats.total_bytes_written / (1024 * 1024):.1f} MB), "
+            f"{ex_stats.skipped_existing} already present, {ex_stats.missing_clips} missing in PC assets"
+        )
 
     if args.patch_only:
         print(f"[DONE] Patch-only mode complete. Inspect patched project at: {decoded_dir}")
@@ -320,9 +394,11 @@ def build_apk(args: argparse.Namespace) -> None:
             unsigned_apk,
             datapack_dir,
             decoded_dir / "assets" / "script",
+            extra_voice_dir=pc_voice_cache,
         )
+        extra_note = f" (incl. {dp_stats.extra_voice_files} PC full voices)" if dp_stats.extra_voice_files else ""
         print(
-            f"[OK]   Embedded data pack: {dp_stats.sound_files} sound + {dp_stats.voice_files} voice "
+            f"[OK]   Embedded data pack: {dp_stats.sound_files} sound + {dp_stats.voice_files} voice{extra_note} "
             f"+ {dp_stats.video_files} videos ({dp_stats.total_bytes / (1024 * 1024):.1f} MB, "
             f"{dp_stats.case_renamed_sounds} sound filenames case-normalized)"
         )
@@ -414,6 +490,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--adb", help="Optional path to adb executable (used with --pull-adb)")
     parser.add_argument("--adb-serial", help="Optional ADB device serial (used with --pull-adb)")
+    parser.add_argument(
+        "--pc-game",
+        help=(
+            "Optional path to Steam/PC Raging Loop installation (containing UnityPlayer.dll and "
+            "ragingloop_Data/resources.resource) to port full voice lines & lossless Ogg audio"
+        ),
+    )
+    parser.add_argument(
+        "--pc-voice-cache",
+        help=(
+            "Optional cache directory for extracted PC voice .ogg files "
+            "(default: <work-dir>/pc_voice_ogg)"
+        ),
+    )
     parser.add_argument(
         "--patch-only",
         action="store_true",

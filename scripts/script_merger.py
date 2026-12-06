@@ -53,6 +53,9 @@ class ScriptMergeStats:
     total_dialogue_blocks: int = 0
     matched_dialogue_blocks: int = 0
     unmatched_dialogue_blocks: int = 0
+    original_voiced_blocks: int = 0
+    ported_voice_blocks: int = 0
+    final_voiced_blocks: int = 0
 
 
 def _strip_ruby(text: str) -> str:
@@ -230,21 +233,31 @@ def _build_global_maps(
     return label_map, speaker_map, choice_map, dialogue_map
 
 
+def _extract_mes_sta_arg(line: str) -> str:
+    if line.startswith("#MesSta(") and line.endswith(")"):
+        return line[8:-1].strip()
+    return ""
+
+
 def _build_file_pairs(
     jp_lines: list[str],
     zh_lines: list[str],
     label_map: dict[str, str],
-) -> tuple[dict[str, list[tuple[str, list[str], str]]], list[tuple[str, list[str], str]]]:
-    """Build per-section and file-wide `(norm_jp, zh_body_lines, zh_speaker)` lists."""
+) -> tuple[
+    dict[str, list[tuple[str, list[str], str, str]]],
+    list[tuple[str, list[str], str, str]],
+]:
+    """Build per-section and file-wide `(norm_jp, zh_body_lines, zh_speaker, pc_voice_arg)` lists."""
     jp_blocks = _parse_mes_blocks(jp_lines)
     zh_blocks = _parse_mes_blocks(zh_lines)
 
-    by_sec: dict[str, list[tuple[str, list[str], str]]] = {}
-    all_pairs: list[tuple[str, list[str], str]] = []
+    by_sec: dict[str, list[tuple[str, list[str], str, str]]] = {}
+    all_pairs: list[tuple[str, list[str], str, str]] = []
 
     if len(jp_blocks) == len(zh_blocks):
         for jb, zb in zip(jp_blocks, zh_blocks):
-            item = (_norm_jp("\n".join(jb[3])), zb[3], zb[4])
+            varg = _extract_mes_sta_arg(zh_lines[zb[0]]) or _extract_mes_sta_arg(jp_lines[jb[0]])
+            item = (_norm_jp("\n".join(jb[3])), zb[3], zb[4], varg)
             by_sec.setdefault(jb[2], []).append(item)
             all_pairs.append(item)
         return by_sec, all_pairs
@@ -261,7 +274,8 @@ def _build_file_pairs(
         zl = label_map.get(jl)
         zlist = zh_sec.get(zl, []) if zl else []
         for jb, zb in zip(jlist, zlist):
-            item = (_norm_jp("\n".join(jb[3])), zb[3], zb[4])
+            varg = _extract_mes_sta_arg(zh_lines[zb[0]]) or _extract_mes_sta_arg(jp_lines[jb[0]])
+            item = (_norm_jp("\n".join(jb[3])), zb[3], zb[4], varg)
             by_sec.setdefault(jl, []).append(item)
             all_pairs.append(item)
 
@@ -276,8 +290,10 @@ def _merge_single_story(
     speaker_map: dict[str, str],
     choice_map: dict[str, str],
     global_dialogue_map: dict[str, str],
-) -> tuple[list[str], int, int]:
-    """Merge Chinese text onto one Android original script while preserving all Android commands."""
+    *,
+    port_pc_voices: bool = False,
+) -> tuple[list[str], int, int, int, int, int]:
+    """Merge Chinese text (and optionally PC full voices) onto one Android original script."""
     # Clean known typos in original Android scripts
     cleaned: list[str] = []
     for line in orig_lines:
@@ -297,10 +313,10 @@ def _merge_single_story(
             local_labels[jl] = zl
 
     by_sec, all_pairs = _build_file_pairs(pc_jp_lines, pc_zh_lines, local_labels)
-    file_exact: dict[str, list[str]] = {}
-    for norm_jp, zbody, _ in all_pairs:
+    file_exact: dict[str, tuple[list[str], str]] = {}
+    for norm_jp, zbody, _zspk, varg in all_pairs:
         if norm_jp and norm_jp not in file_exact:
-            file_exact[norm_jp] = zbody
+            file_exact[norm_jp] = (zbody, varg)
 
     # Index blocks by start line
     orig_blocks = _parse_mes_blocks(cleaned)
@@ -309,10 +325,10 @@ def _merge_single_story(
     # Track cursor per section for sequential matching of duplicate short lines (e.g., "「……」")
     sec_cursors: dict[str, int] = {}
 
-    def _find_translation(label: str, body: list[str]) -> list[str] | None:
+    def _find_translation(label: str, body: list[str]) -> tuple[list[str] | None, str]:
         norm = _norm_jp("\n".join(body))
         if not norm:
-            return body
+            return body, ""
 
         # 1. Sequential exact match within same section
         sec_list = by_sec.get(label, [])
@@ -321,7 +337,7 @@ def _merge_single_story(
         for idx in range(cur, window_end):
             if sec_list[idx][0] == norm:
                 sec_cursors[label] = idx + 1
-                return sec_list[idx][1]
+                return sec_list[idx][1], sec_list[idx][3]
 
         # 2. Fuzzy match within local section window (handles minor PC/Android phrasing tweaks)
         best_ratio = 0.0
@@ -336,7 +352,7 @@ def _merge_single_story(
                 best_idx = idx
         if best_ratio >= 0.72 and best_idx != -1:
             sec_cursors[label] = best_idx + 1
-            return sec_list[best_idx][1]
+            return sec_list[best_idx][1], sec_list[best_idx][3]
 
         # 3. File-wide exact match
         if norm in file_exact:
@@ -344,22 +360,35 @@ def _merge_single_story(
 
         # 4. Global exact match across all scripts
         if norm in global_dialogue_map:
-            return global_dialogue_map[norm].splitlines()
+            return global_dialogue_map[norm].splitlines(), ""
 
-        return None
+        return None, ""
 
     out: list[str] = []
     matched = 0
     total = 0
+    orig_voiced = 0
+    ported_voices = 0
+    final_voiced = 0
     i = 0
     n = len(cleaned)
     while i < n:
         line = cleaned[i]
         if i in block_by_start:
             sta_idx, end_idx, lbl, body, _spk = block_by_start[i]
-            out.append(line)  # #MesSta(...)
+            orig_varg = _extract_mes_sta_arg(line)
+            if orig_varg:
+                orig_voiced += 1
             total += 1
-            zh_body = _find_translation(lbl, body)
+            zh_body, pc_varg = _find_translation(lbl, body)
+            if port_pc_voices and not orig_varg and pc_varg:
+                out.append(f"#MesSta({pc_varg})")
+                ported_voices += 1
+                final_voiced += 1
+            else:
+                out.append(line)  # #MesSta(...)
+                if orig_varg:
+                    final_voiced += 1
             if zh_body is not None:
                 out.extend(zh_body)
                 matched += 1
@@ -409,12 +438,14 @@ def _merge_single_story(
             out.append(line)
         i += 1
 
-    return out, total, matched
+    return out, total, matched, orig_voiced, ported_voices, final_voiced
 
 
 def merge_scripts(
     unity_res: ExtractedUnityResources,
     decoded_script_dir: Path,
+    *,
+    port_pc_voices: bool = False,
 ) -> ScriptMergeStats:
     """Port all 32 localized script and table files into `decoded/assets/script/`."""
     stats = ScriptMergeStats()
@@ -465,7 +496,7 @@ def merge_scripts(
         pc_jp_lines = _decode_text(unity_res.text_assets_jp[stem])
         pc_zh_lines = _decode_text(unity_res.text_assets_zh[stem])
 
-        merged_lines, total_b, matched_b = _merge_single_story(
+        merged_lines, total_b, matched_b, orig_v, ported_v, final_v = _merge_single_story(
             orig_lines,
             pc_jp_lines,
             pc_zh_lines,
@@ -473,6 +504,7 @@ def merge_scripts(
             speaker_map,
             choice_map,
             global_dialogue_map,
+            port_pc_voices=port_pc_voices,
         )
         dst.write_bytes(("\r\n".join(merged_lines) + "\r\n").encode("utf-8"))
 
@@ -480,5 +512,8 @@ def merge_scripts(
         stats.total_dialogue_blocks += total_b
         stats.matched_dialogue_blocks += matched_b
         stats.unmatched_dialogue_blocks += total_b - matched_b
+        stats.original_voiced_blocks += orig_v
+        stats.ported_voice_blocks += ported_v
+        stats.final_voiced_blocks += final_v
 
     return stats

@@ -946,6 +946,55 @@ def _patch_embedded_datapack(smali_root: Path) -> None:
         _replace_exact(vc4_path, old_video_set, new_video_set, required=True)
 
 
+def _patch_option_voice_sliders(smali_root: Path) -> None:
+    """Expand OptionModel voice volume lists to cover all PC character IDs (0 and 20-26).
+
+    - `ALL_CHARA`: adds IDs `0, 23, 24, 25, 26, 86` so the "All Voice" preset controls every
+      ported PC character voice.
+    - `VOICE_CH9` (芹沢千枝実): removes unused Android ID `20` (which in PC scripts belongs to
+      駐在, 95 voiced lines) -> `"4,44"`.
+    - `VOICE_CH18` (其他角色 / その他): keeps `18` first (preserving `charaMap` key & save
+      compatibility) and adds `0, 20, 23, 24, 25, 26` -> `"18,0,19,20,21,22,23,24,25,26,61"`.
+    """
+    opt_path = smali_root / "kemco/ragingloop/model/OptionModel.smali"
+    text = opt_path.read_text(encoding="utf-8")
+
+    old_all = '"1,4,44,20,5,45,6,46,8,7,47,8,48,12,10,50,9,16,17,11,14,15,13,2,3,18,19,21,22,61"'
+    new_all = '"0,1,4,44,5,45,6,46,86,7,47,8,48,12,10,50,9,16,17,11,14,15,13,2,3,18,19,20,21,22,23,24,25,26,61"'
+    if old_all in text:
+        text = text.replace(old_all, new_all)
+    elif new_all not in text:
+        raise RuntimeError("Could not locate ALL_CHARA string in OptionModel.smali")
+
+    old_ch9 = (
+        "    sget-object v4, Lkemco/ragingloop/model/OptionModel$ButtonName;->VOICE_CH9:Lkemco/ragingloop/model/OptionModel$ButtonName;\n\n"
+        '    const-string v5, "4,44,20"\n'
+    )
+    new_ch9 = (
+        "    sget-object v4, Lkemco/ragingloop/model/OptionModel$ButtonName;->VOICE_CH9:Lkemco/ragingloop/model/OptionModel$ButtonName;\n\n"
+        '    const-string v5, "4,44"\n'
+    )
+    if old_ch9 in text:
+        text = text.replace(old_ch9, new_ch9, 1)
+    elif new_ch9 not in text:
+        raise RuntimeError("Could not locate VOICE_CH9 character list in OptionModel.smali")
+
+    old_ch18 = (
+        "    sget-object v4, Lkemco/ragingloop/model/OptionModel$ButtonName;->VOICE_CH18:Lkemco/ragingloop/model/OptionModel$ButtonName;\n\n"
+        '    const-string v5, "18,19,21,22,61"\n'
+    )
+    new_ch18 = (
+        "    sget-object v4, Lkemco/ragingloop/model/OptionModel$ButtonName;->VOICE_CH18:Lkemco/ragingloop/model/OptionModel$ButtonName;\n\n"
+        '    const-string v5, "18,0,19,20,21,22,23,24,25,26,61"\n'
+    )
+    if old_ch18 in text:
+        text = text.replace(old_ch18, new_ch18, 1)
+    elif new_ch18 not in text:
+        raise RuntimeError("Could not locate VOICE_CH18 character list in OptionModel.smali")
+
+    opt_path.write_text(text, encoding="utf-8")
+
+
 def apply_all_smali_and_res_patches(
     decoded_dir: Path,
     dll_ui: DllUiStrings,
@@ -953,6 +1002,7 @@ def apply_all_smali_and_res_patches(
     include_support_page: bool = True,
     support_html_src: Path | None = None,
     embed_datapack: bool = False,
+    port_pc_voices: bool = False,
 ) -> None:
     """Apply all bytecode (smali) and Android XML resource patches to `decoded_dir`."""
     smali_root = decoded_dir / "smali"
@@ -972,3 +1022,6 @@ def apply_all_smali_and_res_patches(
 
     if embed_datapack:
         _patch_embedded_datapack(smali_root)
+
+    if port_pc_voices:
+        _patch_option_voice_sliders(smali_root)
