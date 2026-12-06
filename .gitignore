@@ -1,0 +1,65 @@
+# ==============================================================================
+# 严禁提交游戏安装包、解包产物、汉化组资源与签名密钥！
+# NEVER commit game APKs, unpacked assets, translation-group files, or keystores.
+# ==============================================================================
+
+# Android packages & build artifacts
+*.apk
+*.apks
+*.xapk
+*.aab
+*.idsig
+*.dex
+*.arsc
+*.jks
+*.keystore
+*.p12
+*.pem
+*.pk8
+
+# Local working / decompiled / verification directories
+decoded/
+build/
+dist/
+work/
+out/
+output/
+_recon/
+_verify*/
+jadx_src/
+tools/
+
+# Translation group pack (PC patch files - user must supply separately)
+【黄泉汉化之宴】*
+*レイジングループ*/
+ragingloop_Data/
+StreamingAssets/
+*.assets
+*.assets.resS
+Assembly-CSharp.dll
+RagingLoopChinese.ttf
+*.ttf
+*.otf
+
+# Local handoff / debug / emulator artifacts
+交接文档*.md
+*.log
+window.xml
+screen*.png
+s[0-9]*.png
+*.tmp
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

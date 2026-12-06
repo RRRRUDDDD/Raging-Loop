@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>人狼村之谜 · 移植说明</title>
+<style>
+  :root {
+    --void: #06070b;
+    --panel-top: rgba(14, 16, 22, 0.88);
+    --panel-bot: rgba(7, 8, 12, 0.94);
+    --inner-bg: rgba(18, 21, 30, 0.68);
+    --ash-line: rgba(196, 204, 218, 0.20);
+    --ash-line-strong: rgba(210, 218, 232, 0.34);
+    --text-bone: #f2f4f7;
+    --text-fog: #b7becb;
+    --text-mute: #7c8494;
+    --crimson: #c81018;
+    --crimson-bright: #e32436;
+    --crimson-deep: #7a0915;
+    --crimson-line: rgba(212, 24, 44, 0.52);
+    --crimson-soft: rgba(200, 16, 24, 0.16);
+    --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+    --sans: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background-color: var(--void);
+    color: var(--text-bone);
+    font-family: var(--sans);
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Full-screen Yasumizu scratched cold-fog backdrop using authentic game asset */
+  .bg-layer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-color: var(--void);
+    background-image:
+      radial-gradient(ellipse 72% 84% at 88% 14%, rgba(168, 14, 28, 0.30) 0%, rgba(112, 8, 18, 0.12) 38%, transparent 72%),
+      radial-gradient(ellipse 68% 72% at 10% 92%, rgba(140, 12, 24, 0.22) 0%, rgba(20, 28, 48, 0.18) 44%, transparent 74%),
+      linear-gradient(180deg, rgba(6, 7, 11, 0.56) 0%, rgba(10, 12, 17, 0.42) 48%, rgba(5, 6, 10, 0.86) 100%),
+      url("menu_back.jpg");
+    background-size: cover, cover, cover, cover;
+    background-position: center, center, center, center;
+    background-repeat: no-repeat;
+  }
+
+  /* Edge vignette & subtle horizontal fog streaks */
+  .bg-vignette {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(ellipse 88% 82% at 50% 50%, transparent 40%, rgba(4, 5, 9, 0.82) 100%),
+      linear-gradient(90deg, rgba(4, 5, 9, 0.65) 0%, transparent 18%, transparent 82%, rgba(4, 5, 9, 0.65) 100%);
+  }
+
+  /* Slow drifting mountain mist */
+  .fog-band {
+    position: fixed;
+    left: -18%;
+    right: -18%;
+    bottom: -10vh;
+    height: 44vh;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(ellipse 46% 65% at 24% 85%, rgba(170, 178, 192, 0.11), transparent 72%),
+      radial-gradient(ellipse 52% 70% at 72% 92%, rgba(196, 22, 38, 0.10), transparent 74%);
+    animation: mistDrift 14s ease-in-out infinite alternate;
+  }
+
+  @keyframes mistDrift {
+    0% {
+      transform: translate3d(-2.5%, 0, 0);
+      opacity: 0.72;
+    }
+    100% {
+      transform: translate3d(2.5%, -2.5%, 0);
+      opacity: 1;
+    }
+  }
+
+  /* Authentic 3-talisman ghostly watermark from title screen */
+  .talisman-watermark {
+    position: fixed;
+    top: clamp(-14px, -2vh, 8px);
+    right: clamp(6px, 2.5vw, 38px);
+    width: clamp(145px, 34vh, 250px);
+    height: auto;
+    opacity: 0.22;
+    pointer-events: none;
+    z-index: 0;
+    filter: drop-shadow(0 0 14px rgba(208, 18, 36, 0.35));
+    animation: talismanBreath 7s ease-in-out infinite alternate;
+  }
+
+  @keyframes talismanBreath {
+    0% {
+      opacity: 0.16;
+      transform: translateY(0);
+    }
+    100% {
+      opacity: 0.26;
+      transform: translateY(3px);
+    }
+  }
+
+  /* Main viewport wrapper with safe-area support */
+  .page-wrap {
+    position: relative;
+    z-index: 1;
+    min-height: 100vh;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding:
+      max(clamp(10px, 2.8vh, 24px), env(safe-area-inset-top))
+      max(clamp(16px, 4.2vw, 48px), env(safe-area-inset-right))
+      max(clamp(10px, 2.8vh, 24px), env(safe-area-inset-bottom))
+      max(clamp(16px, 4.2vw, 48px), env(safe-area-inset-left));
+  }
+
+  /* Sharp Japanese folklore-horror frame */
+  .panel {
+    position: relative;
+    width: 100%;
+    max-width: 844px;
+    background: linear-gradient(168deg, var(--panel-top) 0%, var(--panel-bot) 100%);
+    border: 1px solid var(--ash-line);
+    border-radius: 3px;
+    padding: clamp(14px, 3.4vh, 26px) clamp(18px, 3.2vw, 30px);
+    box-shadow:
+      0 22px 58px rgba(0, 0, 0, 0.82),
+      0 0 36px rgba(138, 10, 22, 0.14),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: stretch;
+    gap: clamp(16px, 2.8vw, 28px);
+    overflow: hidden;
+  }
+
+  /* Top crimson-to-ash ritual hairline */
+  .panel::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, var(--crimson-bright) 0%, rgba(200, 16, 24, 0.55) 38%, rgba(196, 204, 218, 0.18) 76%, transparent 100%);
+    pointer-events: none;
+  }
+
+  /* Subtle inner frame border */
+  .panel-frame {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    bottom: 5px;
+    left: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.045);
+    pointer-events: none;
+  }
+
+  /* Corner crimson/ash ticks */
+  .corner {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .corner-tl {
+    top: 5px;
+    left: 5px;
+    border-top: 1.5px solid var(--crimson-bright);
+    border-left: 1.5px solid var(--crimson-bright);
+  }
+  .corner-tr {
+    top: 5px;
+    right: 5px;
+    border-top: 1px solid rgba(206, 214, 228, 0.45);
+    border-right: 1px solid rgba(206, 214, 228, 0.45);
+  }
+  .corner-bl {
+    bottom: 5px;
+    left: 5px;
+    border-bottom: 1px solid rgba(206, 214, 228, 0.45);
+    border-left: 1px solid rgba(206, 214, 228, 0.45);
+  }
+  .corner-br {
+    bottom: 5px;
+    right: 5px;
+    border-bottom: 1.5px solid var(--crimson-bright);
+    border-right: 1.5px solid var(--crimson-bright);
+  }
+
+  /* Faint crimson ink bleed inside panel top-left */
+  .panel-glow {
+    position: absolute;
+    top: -40px;
+    left: -50px;
+    width: 240px;
+    height: 180px;
+    background: radial-gradient(circle, rgba(200, 16, 24, 0.16) 0%, transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Subtle inner 3-talisman watermark so compact 360px screens keep the motif */
+  .panel-talisman {
+    position: absolute;
+    left: clamp(180px, 34%, 310px);
+    bottom: -14px;
+    width: clamp(112px, 24vh, 168px);
+    height: auto;
+    opacity: 0.085;
+    pointer-events: none;
+    z-index: 0;
+    filter: drop-shadow(0 0 8px rgba(208, 18, 36, 0.35));
+  }
+
+  /* Left column: title, folklore identity, message & credits */
+  .col-left {
+    position: relative;
+    z-index: 1;
+    flex: 1.12;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
+  .series-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    align-self: flex-start;
+    padding: 3px 10px 3px 7px;
+    background: rgba(168, 14, 26, 0.18);
+    border: 1px solid rgba(212, 24, 44, 0.40);
+    border-left: 2.5px solid var(--crimson-bright);
+    border-radius: 2px;
+    color: #e8d6d8;
+    font-family: var(--serif);
+    font-size: clamp(10px, 2.6vh, 12px);
+    letter-spacing: 0.12em;
+  }
+
+  .talisman-svg {
+    width: clamp(15px, 3.6vh, 19px);
+    height: clamp(17px, 4.1vh, 22px);
+    display: block;
+    flex-shrink: 0;
+    filter: drop-shadow(0 0 5px rgba(235, 36, 54, 0.85));
+  }
+
+  .title-block {
+    margin-top: clamp(8px, 2vh, 13px);
+    padding-left: 11px;
+    border-left: 2px solid var(--crimson);
+    position: relative;
+  }
+
+  /* Caution.jpg-inspired crisp white Songti serif with crimson outer glow */
+  .title {
+    font-family: var(--serif);
+    font-size: clamp(22px, 6.2vh, 30px);
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: #f8f9fb;
+    line-height: 1.18;
+    text-shadow:
+      0 0 10px rgba(212, 18, 36, 0.78),
+      0 0 22px rgba(138, 8, 20, 0.52);
+  }
+
+  .subtitle {
+    margin-top: 4px;
+    font-size: clamp(8.5px, 1.45vw, 10.5px);
+    letter-spacing: 0.15em;
+    color: var(--text-mute);
+    font-weight: 500;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .desc {
+    margin-top: clamp(9px, 2.1vh, 15px);
+    font-size: clamp(11.5px, 2.95vh, 13.5px);
+    line-height: 1.66;
+    color: var(--text-fog);
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  .desc p + p {
+    margin-top: clamp(6px, 1.3vh, 9px);
+  }
+
+  .desc strong {
+    color: var(--text-bone);
+    font-weight: 600;
+  }
+
+  .crimson-accent {
+    color: #f48790;
+    font-weight: 600;
+    text-shadow: 0 0 10px rgba(208, 18, 36, 0.35);
+  }
+
+  .credits {
+    margin-top: clamp(10px, 2.2vh, 16px);
+    padding-top: clamp(8px, 1.8vh, 11px);
+    border-top: 1px solid rgba(200, 208, 222, 0.12);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    font-size: clamp(10.5px, 2.5vh, 12px);
+    color: var(--text-mute);
+  }
+
+  .credits span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .credit-diamond {
+    width: 5px;
+    height: 5px;
+    background: var(--crimson-bright);
+    transform: rotate(45deg);
+    box-shadow: 0 0 6px rgba(227, 36, 54, 0.75);
+    flex-shrink: 0;
+  }
+
+  .credits b {
+    color: #dce1ea;
+    font-weight: 500;
+    letter-spacing: 0.03em;
+  }
+
+  /* Vertical crimson-ash ritual divider */
+  .col-divider {
+    position: relative;
+    z-index: 1;
+    width: 1px;
+    flex-shrink: 0;
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      rgba(212, 24, 44, 0.50) 22%,
+      rgba(196, 204, 218, 0.22) 72%,
+      transparent 100%
+    );
+  }
+
+  .col-divider::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 7px;
+    height: 7px;
+    background: #141720;
+    border: 1px solid var(--crimson-bright);
+    transform: translate(-50%, -50%) rotate(45deg);
+    box-shadow: 0 0 8px rgba(212, 20, 40, 0.65);
+  }
+
+  /* Right column: Author GitHub card & Enter Game */
+  .col-right {
+    position: relative;
+    z-index: 1;
+    flex: 0.98;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: clamp(10px, 2.2vh, 15px);
+    min-width: 0;
+  }
+
+  .author-box {
+    position: relative;
+    background: var(--inner-bg);
+    border: 1px solid var(--ash-line);
+    border-radius: 2px;
+    padding: clamp(12px, 2.8vh, 18px);
+    display: flex;
+    flex-direction: column;
+    gap: clamp(10px, 2.2vh, 13px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  .author-box::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: -1px;
+    width: 28px;
+    height: 2px;
+    background: var(--crimson-bright);
+  }
+
+  .author-head {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .gh-avatar {
+    width: clamp(36px, 9vh, 44px);
+    height: clamp(36px, 9vh, 44px);
+    border-radius: 2px;
+    background: linear-gradient(145deg, #1b1f2c 0%, #0d0f16 100%);
+    border: 1px solid rgba(212, 24, 44, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow:
+      0 4px 14px rgba(0, 0, 0, 0.48),
+      inset 0 0 10px rgba(200, 16, 24, 0.14);
+  }
+
+  .gh-avatar svg {
+    width: 58%;
+    height: 58%;
+    fill: var(--text-bone);
+  }
+
+  .author-meta {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .author-name {
+    font-size: clamp(13.5px, 3.4vh, 16px);
+    font-weight: 700;
+    color: var(--text-bone);
+    letter-spacing: 0.04em;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+  }
+
+  .star-tag {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 600;
+    color: #f3bcc1;
+    background: var(--crimson-soft);
+    border: 1px solid rgba(212, 24, 44, 0.46);
+    border-radius: 2px;
+    padding: 2px 7px;
+    letter-spacing: 0.04em;
+    line-height: 1.2;
+  }
+
+  .author-url {
+    margin-top: 3px;
+    font-size: clamp(10px, 2.3vh, 11.5px);
+    color: var(--text-mute);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .btn-group {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(7px, 1.5vh, 9px);
+  }
+
+  .btn {
+    position: relative;
+    width: 100%;
+    border: none;
+    outline: none;
+    border-radius: 2px;
+    padding: clamp(8.5px, 2.1vh, 11.5px) 12px;
+    font-size: clamp(12px, 3vh, 13.5px);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: transform 0.1s ease, filter 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .btn:active {
+    transform: scale(0.982);
+  }
+
+  .btn svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  /* Primary support CTA: visceral crimson lacquer */
+  .btn-github {
+    background: linear-gradient(180deg, #bf1728 0%, #860b18 100%);
+    color: #fcf7f7;
+    border: 1px solid rgba(255, 130, 142, 0.34);
+    box-shadow:
+      0 6px 18px rgba(148, 12, 26, 0.45),
+      inset 0 1px 0 rgba(255, 210, 214, 0.22);
+    text-shadow: 0 1px 2px rgba(40, 0, 6, 0.55);
+  }
+
+  .btn-github:active {
+    filter: brightness(1.12);
+  }
+
+  /* Secondary action: project repo star link */
+  .btn-repo {
+    background: rgba(168, 14, 26, 0.14);
+    color: #ebe2e4;
+    border: 1px solid rgba(212, 24, 44, 0.38);
+    padding: clamp(7px, 1.8vh, 9.5px) 12px;
+    font-size: clamp(11.5px, 2.8vh, 13px);
+    font-weight: 500;
+    letter-spacing: 0.06em;
+  }
+
+  .btn-repo svg {
+    color: #f46b78;
+  }
+
+  .btn-repo:active {
+    background: rgba(168, 14, 26, 0.26);
+  }
+
+  /* Enter game section */
+  .enter-area {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(7px, 1.7vh, 10px);
+  }
+
+  .remember-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    font-size: clamp(11px, 2.7vh, 12.5px);
+    color: var(--text-fog);
+    padding: 2px;
+    align-self: flex-start;
+  }
+
+  .remember-row input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .chk-box {
+    width: 17px;
+    height: 17px;
+    border-radius: 2px;
+    border: 1.5px solid rgba(200, 208, 222, 0.45);
+    background: rgba(10, 12, 18, 0.72);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .chk-box svg {
+    width: 11px;
+    height: 11px;
+    stroke: #fff7f8;
+    stroke-width: 2.8;
+    fill: none;
+    opacity: 0;
+    transform: scale(0.75);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+
+  .remember-row input:checked + .chk-box {
+    background: var(--crimson);
+    border-color: var(--crimson-bright);
+    box-shadow: 0 0 10px rgba(212, 20, 38, 0.55);
+  }
+
+  .remember-row input:checked + .chk-box svg {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  /* Enter game CTA: smoked fog-silver plate with pitch-ink serif & crimson chevron */
+  .btn-start {
+    background: linear-gradient(180deg, #dde2ea 0%, #b8c1ce 100%);
+    color: #0b0d12;
+    border: 1px solid rgba(235, 240, 248, 0.56);
+    border-bottom: 2px solid #8a94a4;
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 rgba(255, 255, 255, 0.52);
+    font-family: var(--serif);
+    font-size: clamp(13px, 3.2vh, 14.5px);
+    font-weight: 700;
+    letter-spacing: 0.24em;
+    padding-left: 18px;
+  }
+
+  .btn-start svg {
+    width: 15px;
+    height: 15px;
+    color: var(--crimson);
+  }
+
+  .btn-start:active {
+    filter: brightness(0.92);
+  }
+
+  /* Compact portrait or narrow screen fallback */
+  @media (max-width: 580px) {
+    .panel {
+      flex-direction: column;
+      gap: 16px;
+    }
+    .subtitle {
+      white-space: normal;
+    }
+    .panel-talisman {
+      left: auto;
+      right: 12px;
+      bottom: auto;
+      top: 12px;
+      width: 110px;
+      opacity: 0.07;
+    }
+    .col-divider {
+      width: 100%;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(212, 24, 44, 0.50) 24%,
+        rgba(196, 204, 218, 0.22) 76%,
+        transparent 100%
+      );
+    }
+    .talisman-watermark {
+      width: 130px;
+      opacity: 0.15;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="bg-layer"></div>
+  <div class="bg-vignette"></div>
+  <div class="fog-band"></div>
+  <img class="talisman-watermark" src="title_talisman_flash.png" alt="" aria-hidden="true" onerror="this.style.display='none'">
+
+  <main class="page-wrap">
+    <section class="panel" aria-label="人狼村之谜 移植说明">
+      <div class="panel-frame" aria-hidden="true"></div>
+      <span class="corner corner-tl" aria-hidden="true"></span>
+      <span class="corner corner-tr" aria-hidden="true"></span>
+      <span class="corner corner-bl" aria-hidden="true"></span>
+      <span class="corner corner-br" aria-hidden="true"></span>
+      <div class="panel-glow" aria-hidden="true"></div>
+      <img class="panel-talisman" src="title_talisman_flash.png" alt="" aria-hidden="true" onerror="this.style.display='none'">
+
+      <div class="col-left">
+        <div>
+          <div class="series-tag">
+            <svg class="talisman-svg" viewBox="0 0 24 28" fill="none" aria-hidden="true">
+              <path d="M12 1.2V4.8" stroke="#f09099" stroke-width="1.4" stroke-linecap="round"/>
+              <path d="M12 4.8L20.6 15.2L12 25.6L3.4 15.2L12 4.8Z" fill="rgba(164,12,26,0.52)" stroke="#f64b5b" stroke-width="1.5" stroke-linejoin="miter"/>
+              <path d="M12 8.2L17.4 15.2L12 22.1L6.6 15.2L12 10.6L14.8 15.2L12 18.8L9.6 15.2L12 13.1" stroke="#fde2e5" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>移植说明</span>
+          </div>
+
+          <div class="title-block">
+            <h1 class="title">人狼村之谜</h1>
+            <div class="subtitle">REI-JIN-G-LU-P</div>
+          </div>
+
+          <div class="desc">
+            <p>感谢体验<strong class="nowrap">《人狼村之谜》</strong>安卓简体中文移植版！本版本由个人利用业余时间完成适配，<strong class="nowrap">完全免费分享</strong>，仅供学习与交流使用。</p>
+            <p>如果你喜欢这份作品，欢迎访问作者的 GitHub 主页点个<span class="crimson-accent">关注</span>并对项目点个<span class="crimson-accent">小星星</span>；也请支持正版与<span class="crimson-accent nowrap">【黄泉汉化之宴】</span>汉化组。</p>
+          </div>
+        </div>
+
+        <div class="credits">
+          <span><i class="credit-diamond" aria-hidden="true"></i>安卓移植：<b>RUD</b></span>
+          <span><i class="credit-diamond" aria-hidden="true"></i>汉化文本：<b>黄泉汉化之宴</b></span>
+        </div>
+      </div>
+
+      <div class="col-divider" aria-hidden="true"></div>
+
+      <div class="col-right">
+        <div class="author-box">
+          <div class="author-head">
+            <div class="gh-avatar" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+              </svg>
+            </div>
+            <div class="author-meta">
+              <div class="author-name">
+                <span>RUD</span>
+                <span class="star-tag">★ GitHub</span>
+              </div>
+              <div class="author-url">https://github.com/RRRRUDDDD</div>
+            </div>
+          </div>
+
+          <div class="btn-group">
+            <button type="button" class="btn btn-github" onclick="openAuthorGithub()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                <polyline points="15 3 21 3 21 9"/>
+                <line x1="10" y1="14" x2="21" y2="3"/>
+              </svg>
+              <span>前往 GitHub 支持作者</span>
+            </button>
+
+            <button type="button" class="btn btn-repo" onclick="openProjectRepo()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2.5 14.9 8.5 21.5 9.4 16.7 14 17.9 20.5 12 17.4 6.1 20.5 7.3 14 2.5 9.4 9.1 8.5 12 2.5"/>
+              </svg>
+              <span>前往项目仓库</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="enter-area">
+          <label class="remember-row" for="dontShowAgain">
+            <input type="checkbox" id="dontShowAgain" checked>
+            <span class="chk-box" aria-hidden="true">
+              <svg viewBox="0 0 16 16">
+                <polyline points="3 8.5 6.5 12 13 4.5"/>
+              </svg>
+            </span>
+            <span>下次启动不再显示此页面</span>
+          </label>
+
+          <button type="button" class="btn btn-start" onclick="enterGame()">
+            <span>进入游戏</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter">
+              <polyline points="7 5 14 12 7 19"/>
+              <polyline points="13 5 20 12 13 19"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+<script>
+  var AUTHOR_URL = "https://github.com/RRRRUDDDD";
+  var REPO_URL = "https://github.com/RRRRUDDDD/Raging-Loop";
+
+  function openExternalLink(url) {
+    try {
+      if (window.kemcoEulaAndroid && typeof window.kemcoEulaAndroid.OpenUrl === "function") {
+        window.kemcoEulaAndroid.OpenUrl(url);
+        return;
+      }
+    } catch (e) {}
+    window.open(url, "_blank");
+  }
+
+  function openAuthorGithub() {
+    openExternalLink(AUTHOR_URL);
+  }
+
+  function openProjectRepo() {
+    openExternalLink(REPO_URL);
+  }
+
+  function enterGame() {
+    var dontShow = document.getElementById("dontShowAgain");
+    var saveState = dontShow ? dontShow.checked : true;
+    try {
+      if (window.kemcoEulaAndroid) {
+        if (saveState) {
+          window.kemcoEulaAndroid.Agree("adtargeting=true,age=true,support=1");
+        } else if (typeof window.kemcoEulaAndroid.EnterGame === "function") {
+          window.kemcoEulaAndroid.EnterGame();
+        } else {
+          window.kemcoEulaAndroid.Agree("adtargeting=true,age=true,support=1");
+        }
+      }
+    } catch (e) {}
+  }
+</script>
+</body>
+</html>
