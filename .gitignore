@@ -22,12 +22,20 @@ decoded/
 build/
 dist/
 work/
+work_*/
 out/
 output/
+datapack/
 _recon/
 _verify*/
 jadx_src/
 tools/
+
+# Extracted offline media / data pack files (user must supply separately)
+*.ogg
+*.mp4
+*.wav
+*.m4a
 
 # Translation group pack (PC patch files - user must supply separately)
 【黄泉汉化之宴】*

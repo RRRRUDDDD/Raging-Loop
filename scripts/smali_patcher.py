@@ -783,12 +783,151 @@ def _patch_android_strings_xml(decoded_dir: Path, app_name: str = "人狼村之�
         path.write_text(text, encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------
+# 7. Offline Embedded Data Pack Patches (Zero-Download / Direct APK Streaming)
+# ---------------------------------------------------------------------------
+def _patch_embedded_datapack(smali_root: Path) -> None:
+    """Route BGM/SE/Voice directly to APK `assets/` and videos to `res/raw/`, skipping downloads."""
+    # 7a. DownloadActivity.checkFiles() -> always return true (skip download dialog & CRC check)
+    dl_path = smali_root / "kemco/ragingloop/DownloadActivity.smali"
+    dl_text = dl_path.read_text(encoding="utf-8")
+    check_files_stub = (
+        ".method checkFiles()Z\n"
+        "    .locals 1\n\n"
+        "    const/4 v0, 0x1\n\n"
+        "    return v0\n"
+        ".end method"
+    )
+    if check_files_stub not in dl_text:
+        patched_dl, count = re.subn(
+            r"\.method checkFiles\(\)Z\n.*?\n\.end method",
+            check_files_stub,
+            dl_text,
+            count=1,
+            flags=re.DOTALL,
+        )
+        if count != 1:
+            raise RuntimeError("Could not locate `checkFiles()Z` in DownloadActivity.smali")
+        dl_path.write_text(patched_dl, encoding="utf-8")
+
+    # 7b. SoundResource: route BGM & Voice to createAssetBGM() and SE to AssetManager.openFd()
+    sr_path = smali_root / "kemco/ragingloop/SoundResource.smali"
+    sr_text = sr_path.read_text(encoding="utf-8")
+    old_bgm_call = "->createExternalBGM(Ljava/lang/String;)Lkemco/ragingloop/SoundResource$SoundObject;"
+    new_bgm_call = "->createAssetBGM(Ljava/lang/String;)Lkemco/ragingloop/SoundResource$SoundObject;"
+    if old_bgm_call in sr_text:
+        sr_text = sr_text.replace(old_bgm_call, new_bgm_call)
+        sr_path.write_text(sr_text, encoding="utf-8")
+
+    old_se_load = (
+        "    new-instance v1, Ljava/lang/StringBuilder;\n\n"
+        "    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V\n\n"
+        "    sget-object v3, Lkemco/ragingloop/SoundResource;->filePath:Ljava/lang/String;\n\n"
+        "    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+        "    invoke-virtual {v1, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+        "    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;\n\n"
+        "    move-result-object p0\n\n"
+        "    invoke-virtual {v0, p0, v2}, Landroid/media/SoundPool;->load(Ljava/lang/String;I)I\n\n"
+        "    move-result p0\n"
+    )
+    new_se_load = (
+        "    sget-object v1, Lkemco/ragingloop/SoundResource;->context:Landroid/content/Context;\n\n"
+        "    invoke-virtual {v1}, Landroid/content/Context;->getAssets()Landroid/content/res/AssetManager;\n\n"
+        "    move-result-object v1\n\n"
+        "    invoke-virtual {v1, p0}, Landroid/content/res/AssetManager;->openFd(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;\n\n"
+        "    move-result-object v1\n\n"
+        "    invoke-virtual {v0, v1, v2}, Landroid/media/SoundPool;->load(Landroid/content/res/AssetFileDescriptor;I)I\n\n"
+        "    move-result p0\n\n"
+        "    invoke-virtual {v1}, Landroid/content/res/AssetFileDescriptor;->close()V\n"
+    )
+    _replace_exact(sr_path, old_se_load, new_se_load, required=True)
+
+    # 7c. ViewController$4.run(): play OP/ED/LOOP directly from res/raw via android.resource:// URI
+    vc4_path = smali_root / "kemco/ragingloop/ViewController$4.smali"
+    vc4_text = vc4_path.read_text(encoding="utf-8")
+    if ":cond_raw_fallback" not in vc4_text:
+        _replace_exact(
+            vc4_path,
+            ".method public run()V\n    .locals 4\n",
+            ".method public run()V\n    .locals 6\n",
+            required=True,
+        )
+        old_video_set = (
+            "    iget-object v0, p0, Lkemco/ragingloop/ViewController$4;->this$0:Lkemco/ragingloop/ViewController;\n\n"
+            "    invoke-static {v0}, Lkemco/ragingloop/ViewController;->access$500(Lkemco/ragingloop/ViewController;)Landroid/widget/VideoView;\n\n"
+            "    move-result-object v0\n\n"
+            "    new-instance v1, Ljava/lang/StringBuilder;\n\n"
+            "    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V\n\n"
+            "    iget-object v2, p0, Lkemco/ragingloop/ViewController$4;->val$filepath:Ljava/lang/String;\n\n"
+            "    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+            "    iget-object v2, p0, Lkemco/ragingloop/ViewController$4;->val$name:Ljava/lang/String;\n\n"
+            "    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+            "    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;\n\n"
+            "    move-result-object v1\n\n"
+            "    invoke-virtual {v0, v1}, Landroid/widget/VideoView;->setVideoPath(Ljava/lang/String;)V\n"
+        )
+        new_video_set = (
+            "    iget-object v0, p0, Lkemco/ragingloop/ViewController$4;->this$0:Lkemco/ragingloop/ViewController;\n\n"
+            "    invoke-static {v0}, Lkemco/ragingloop/ViewController;->access$500(Lkemco/ragingloop/ViewController;)Landroid/widget/VideoView;\n\n"
+            "    move-result-object v0\n\n"
+            "    iget-object v1, p0, Lkemco/ragingloop/ViewController$4;->this$0:Lkemco/ragingloop/ViewController;\n\n"
+            "    invoke-static {v1}, Lkemco/ragingloop/ViewController;->access$400(Lkemco/ragingloop/ViewController;)Lkemco/ragingloop/NovelGameActivity;\n\n"
+            "    move-result-object v1\n\n"
+            "    iget-object v2, p0, Lkemco/ragingloop/ViewController$4;->val$name:Ljava/lang/String;\n\n"
+            "    sget-object v3, Ljava/util/Locale;->US:Ljava/util/Locale;\n\n"
+            "    invoke-virtual {v2, v3}, Ljava/lang/String;->toLowerCase(Ljava/util/Locale;)Ljava/lang/String;\n\n"
+            "    move-result-object v2\n\n"
+            "    const/16 v3, 0x2e\n\n"
+            "    invoke-virtual {v2, v3}, Ljava/lang/String;->lastIndexOf(I)I\n\n"
+            "    move-result v3\n\n"
+            "    if-lez v3, :cond_raw_nodot\n\n"
+            "    const/4 v4, 0x0\n\n"
+            "    invoke-virtual {v2, v4, v3}, Ljava/lang/String;->substring(II)Ljava/lang/String;\n\n"
+            "    move-result-object v2\n\n"
+            "    :cond_raw_nodot\n"
+            "    invoke-virtual {v1}, Lkemco/ragingloop/NovelGameActivity;->getPackageName()Ljava/lang/String;\n\n"
+            "    move-result-object v3\n\n"
+            "    invoke-virtual {v1}, Lkemco/ragingloop/NovelGameActivity;->getResources()Landroid/content/res/Resources;\n\n"
+            "    move-result-object v4\n\n"
+            "    const-string v5, \"raw\"\n\n"
+            "    invoke-virtual {v4, v2, v5, v3}, Landroid/content/res/Resources;->getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I\n\n"
+            "    move-result v4\n\n"
+            "    if-eqz v4, :cond_raw_fallback\n\n"
+            "    new-instance v2, Ljava/lang/StringBuilder;\n\n"
+            "    const-string v5, \"android.resource://\"\n\n"
+            "    invoke-direct {v2, v5}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V\n\n"
+            "    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+            "    const-string v5, \"/\"\n\n"
+            "    invoke-virtual {v2, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+            "    invoke-virtual {v2, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;\n\n"
+            "    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;\n\n"
+            "    move-result-object v2\n\n"
+            "    invoke-static {v2}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;\n\n"
+            "    move-result-object v2\n\n"
+            "    invoke-virtual {v0, v2}, Landroid/widget/VideoView;->setVideoURI(Landroid/net/Uri;)V\n\n"
+            "    goto :cond_raw_done\n\n"
+            "    :cond_raw_fallback\n"
+            "    new-instance v1, Ljava/lang/StringBuilder;\n\n"
+            "    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V\n\n"
+            "    iget-object v2, p0, Lkemco/ragingloop/ViewController$4;->val$filepath:Ljava/lang/String;\n\n"
+            "    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+            "    iget-object v2, p0, Lkemco/ragingloop/ViewController$4;->val$name:Ljava/lang/String;\n\n"
+            "    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n\n"
+            "    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;\n\n"
+            "    move-result-object v1\n\n"
+            "    invoke-virtual {v0, v1}, Landroid/widget/VideoView;->setVideoPath(Ljava/lang/String;)V\n\n"
+            "    :cond_raw_done\n"
+        )
+        _replace_exact(vc4_path, old_video_set, new_video_set, required=True)
+
+
 def apply_all_smali_and_res_patches(
     decoded_dir: Path,
     dll_ui: DllUiStrings,
     *,
     include_support_page: bool = True,
     support_html_src: Path | None = None,
+    embed_datapack: bool = False,
 ) -> None:
     """Apply all bytecode (smali) and Android XML resource patches to `decoded_dir`."""
     smali_root = decoded_dir / "smali"
@@ -805,3 +944,6 @@ def apply_all_smali_and_res_patches(
         if support_html_src is None or not support_html_src.is_file():
             raise FileNotFoundError(f"support_author.html not found: {support_html_src}")
         _patch_consent_activity(smali_root, decoded_dir / "assets", support_html_src)
+
+    if embed_datapack:
+        _patch_embedded_datapack(smali_root)

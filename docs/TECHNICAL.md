@@ -61,3 +61,19 @@ PC 汉化包的 `resources.assets` 为 Unity `2018.3.10f1` 生成的 `Serialized
 | `ConsentActivity.smali` / `$JavaScriptInterface` / `$CopyTask` | （可选）将联机 EULA 替换为离线 `file:///android_asset/support_author.html`，提供 `OpenUrl`、`CopyUrl`、`EnterGame` JS 桥接 |
 | `DownloadActivity*` / `NovelGameActivity*` / `SaveData` / `ViewController*` / `Koukoku` / `MainModel` / `OptionModel*` / `SaveLoadModel2$2,$3` | 安卓系统弹窗、进度条与 Toast 提示中文化 |
 | `res/values/strings.xml` & `res/values-zh-rCN/strings.xml` | 将 `app_name` 与 `title_activity_dmlc` 修改为 `人狼村之谜` |
+
+---
+
+## 6. 全离线内置数据包方案（`scripts/datapack_embedder.py`）
+
+原版安卓客户端首次启动会通过 `DownloadActivity` 从服务器下载约 520 MB 媒体数据（`sound.zip`、`voice.zip`、`OP.mp4`、`ED.mp4`、`LOOP.mp4`）到外部存储目录。启用 `--data-pack`（或 `--pull-adb`）后，构建链采用**APK 内直接流式读取（免解压、不占双倍存储）**策略：
+
+1. **音频直读（BGM / SE / 语音）**：
+   - 将 `sound/*.ogg`（49 个）与 `voice/*.ogg`（7,581 个）以 `ZIP_STORED`（不压缩）直接追加写入 `unsigned.apk` 的 `assets/sound/` 与 `assets/voice/`（位于 `zipalign` 与 `apksigner` 之前）。
+   - 由于安卓外部存储（FUSE/FAT）大小写不敏感而 APK ZIP 条目区分大小写，打包前依据 `assets/script/sounddef.txt` 自动规范化 5 个音效文件名大小写（`se03x.ogg`、`se14x.ogg`、`se15x.ogg`、`se17x.ogg`、`se18.ogg` → 对应大写 `SE*`）。
+   - 修改 `SoundResource.smali`：将 BGM 与语音调用由 `createExternalBGM` 切换为引擎原生的 `createAssetBGM`（走 `AssetManager.openFd()`），将 `loadExternalSE` 改为通过 `AssetManager.openFd()` 加载并立即关闭描述符。
+2. **视频直读（OP / ED / LOOP）**：
+   - 将 `OP.mp4`、`ED.mp4`、`LOOP.mp4` 拷贝至 `res/raw/op.mp4`、`ed.mp4`、`loop.mp4`，并在 `apktool.yml` 的 `doNotCompress` 中加入 `mp4`，确保 `aapt2` 以未压缩形式打包并生成资源 ID。
+   - 修改 `ViewController$4.smali`：按小写去后缀名查找 `res/raw` 资源 ID，命中时调用 `VideoView.setVideoURI("android.resource://<pkg>/<resId>")` 直接播放，未命中时回退至原外部路径。
+3. **跳过联网校验**：
+   - 修改 `DownloadActivity.checkFiles()` 直接返回 `true`，启动即无缝进入 `NovelGameActivity`。

@@ -29,6 +29,7 @@
   - 在 `Resource.smali` 注入自定义字体加载器，优先加载 `assets/RagingLoopChinese.ttf`。
   - 扩展 `Message.smali` 中文标点禁则匹配，并将字符步进从固定 `fontSize` 改为按实际渲染 `Sprite.width` 比例推进，消除中文排版间距异常。
   - 本地化安卓原生弹窗、Toast、进度条提示及应用名称（`人狼村之谜`），并将联网 EULA 页面替换为离线本地移植说明页（可通过 `--no-support-page` 关闭）。
+- **可选全离线内置数据包（零下载、零二次解压）**：支持通过 `--data-pack`（或 `--pull-adb` 直接从已连接设备/模拟器流式提取）将全部约 520 MB 音频（49 个 BGM/SE + 7,581 条语音）与 3 段视频（`OP.mp4` / `ED.mp4` / `LOOP.mp4`）以不压缩方式直接内嵌进 APK，启动跳过下载校验、直读 APK 内资源，不额外占用双倍存储空间。
 
 ---
 
@@ -42,6 +43,7 @@ Raging-Loop/
 │   └── TECHNICAL.md             # 详细技术架构与移植原理解析
 ├── scripts/
 │   ├── build_zh_apk.py          # 一键构建主入口（解包 → 移植 → 重打包 → 对齐 → 签名）
+│   ├── datapack_embedder.py     # 可选离线数据包 ADB 提取、大小写规范化与免解压内嵌模块
 │   ├── unity_assets.py          # 纯 Python Unity resources.assets 解析器
 │   ├── dll_extractor.py         # 纯 Python .NET #US 堆字符串提取器
 │   ├── script_merger.py         # 安卓骨架保留式双语剧本合并器
@@ -90,6 +92,10 @@ python -m scripts.build_zh_apk \
 | `--keystore <path>` | 使用自定义签名密钥库（省略时会在 `work/` 下自动生成本地测试密钥） |
 | `--key-alias` / `--keystore-pass` / `--key-pass` | 自定义密钥库别名与密码 |
 | `--no-support-page` | 不注入离线启动说明页，保留原始 `ConsentActivity` |
+| `--data-pack <dir>` | 内置离线数据包目录（含 `sound/`、`voice/`、`OP.mp4`、`ED.mp4`、`LOOP.mp4`），构建全离线免下载 APK |
+| `--pull-adb` | 通过 `adb` 直接从已连接设备/模拟器（`/sdcard/Android/data/kemco.ragingloop/files`）流式提取数据包并内置 |
+| `--adb` / `--adb-serial` | 可选，指定 `adb` 可执行文件路径与设备序列号（配合 `--pull-adb` 使用） |
+| `--from-decoded <dir>` | 直接复用已汉化/微调完成的 `decoded/` 目录进行重打包与内嵌数据包，跳过重新解包与脚本合并 |
 | `--patch-only` | 仅执行解包与补丁移植，跳过重新打包与签名（便于二次微调） |
 
 ---
